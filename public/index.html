@@ -316,7 +316,7 @@
         <button id="closeAuthGate" type="button" class="text-inkMuted hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
       </div>
       <p class="text-xs text-inkMuted leading-relaxed">
-        Preview passcode: <code class="text-zinc-200">ICON-2026</code>. Changes sync automatically and reflect immediately when you return to the site.
+        Enter your Studio Vault passcode to unlock live Cloudflare KV editing. Changes sync automatically across all visitors.
       </p>
       <form id="authGateForm" class="space-y-3">
         <input id="vaultPasscode" type="password" autocomplete="current-password" placeholder="Enter studio passcode" class="w-full px-3.5 py-2.5 rounded bg-canvas border hairline text-sm text-white focus:outline-none focus:border-cobaltBright" />
@@ -942,36 +942,113 @@
       let footerClicks = 0;
       let pendingPreviewBlob = '';
 
+      function normalizeConfig(parsed) {
+        if (!parsed || !parsed.brand || !Array.isArray(parsed.projects)) return null;
+        const base = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+        return {
+          ...base,
+          ...parsed,
+          brand: { ...base.brand, ...(parsed.brand || {}) },
+          sections: { ...base.sections, ...(parsed.sections || {}) },
+          contact: { ...base.contact, ...(parsed.contact || {}) },
+          capabilities: Array.isArray(parsed.capabilities) ? parsed.capabilities : base.capabilities,
+          pricing: Array.isArray(parsed.pricing) ? parsed.pricing : base.pricing,
+          projects: parsed.projects
+        };
+      }
+
       function loadConfig() {
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && parsed.brand && parsed.sections && Array.isArray(parsed.projects)) return parsed;
+            const norm = normalizeConfig(JSON.parse(raw));
+            if (norm) return norm;
           }
         } catch (e) {}
         return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
       }
 
-      function saveConfig() {
+      function getCleanConfig() {
+        const clean = JSON.parse(JSON.stringify(config));
+        clean.projects = clean.projects.map(p => ({
+          ...p,
+          previewUrl: p.previewUrl && p.previewUrl.startsWith('blob:') ? '' : p.previewUrl
+        }));
+        return clean;
+      }
+
+      function setSyncBadge(state, label) {
+        const el = document.getElementById('cmsSyncStatus');
+        if (!el) return;
+        const dot = state === 'warn' ? 'bg-amber-400' : (state === 'syncing' ? 'bg-cobaltBright animate-pulse' : 'bg-emerald-400');
+        el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dot}"></span><span>${esc(label)}</span>`;
+      }
+
+      async function flushRemoteConfig() {
+        clearTimeout(flushRemoteConfig._t);
+        if (!isVaultUnlocked || window.location.protocol === 'file:') return;
+        setSyncBadge('syncing', 'Syncing to KV...');
         try {
-          const clean = JSON.parse(JSON.stringify(config));
-          clean.projects = clean.projects.map(p => ({
-            ...p,
-            previewUrl: p.previewUrl && p.previewUrl.startsWith('blob:') ? '' : p.previewUrl
-          }));
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+          const res = await fetch('/api/vault/config', {
+            method: 'PUT',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(getCleanConfig())
+          });
+          if (res.ok) {
+            setSyncBadge('ok', 'Synced to Cloudflare KV');
+          } else if (res.status === 401) {
+            isVaultUnlocked = false;
+            setSyncBadge('warn', 'Session expired — re-unlock');
+          } else {
+            const err = await res.json().catch(() => ({}));
+            setSyncBadge('warn', err.error ? 'KV pending binding' : 'Saved locally');
+          }
+        } catch (e) {
+          setSyncBadge('warn', 'Offline — saved locally');
+        }
+      }
+
+      async function fetchRemoteConfig() {
+        if (window.location.protocol === 'file:') return;
+        try {
+          const res = await fetch('/api/config', { cache: 'no-store' });
+          if (!res.ok) return;
+          const data = await res.json();
+          const norm = normalizeConfig(data);
+          if (norm) {
+            config = norm;
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(norm)); } catch (e) {}
+            renderPublicSite();
+            if (!document.getElementById('cmsView').classList.contains('hidden')) {
+              populateCmsEditors();
+            }
+          }
         } catch (e) {}
-        pulseSyncBadge();
+      }
+
+      function saveConfig(immediate = false) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(getCleanConfig()));
+        } catch (e) {}
+        if (isVaultUnlocked && window.location.protocol !== 'file:') {
+          setSyncBadge('syncing', 'Saving...');
+          clearTimeout(flushRemoteConfig._t);
+          if (immediate) {
+            flushRemoteConfig();
+          } else {
+            flushRemoteConfig._t = setTimeout(flushRemoteConfig, 450);
+          }
+        } else {
+          pulseSyncBadge();
+        }
       }
 
       function pulseSyncBadge() {
-        const el = document.getElementById('cmsSyncStatus');
-        if (!el) return;
-        el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span><span>Saved just now</span>';
+        setSyncBadge('ok', 'Saved just now');
         clearTimeout(pulseSyncBadge._t);
         pulseSyncBadge._t = setTimeout(() => {
-          el.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span><span>Live Auto-Sync On</span>';
+          setSyncBadge('ok', 'Live Auto-Sync On');
         }, 1600);
       }
 
@@ -1433,8 +1510,18 @@
       });
 
       // Vault Entry & Navigation
-      function openAuthGate() {
+      async function openAuthGate() {
         if (isVaultUnlocked) { enterCms(); return; }
+        if (window.location.protocol !== 'file:') {
+          try {
+            const sess = await fetch('/api/vault/config', { credentials: 'same-origin', cache: 'no-store' });
+            if (sess.ok) {
+              isVaultUnlocked = true;
+              enterCms();
+              return;
+            }
+          } catch (e) {}
+        }
         document.getElementById('authError').classList.add('hidden');
         document.getElementById('vaultPasscode').value = '';
         document.getElementById('authGateModal').classList.remove('hidden');
@@ -1450,7 +1537,7 @@
       }
 
       function exitCms() {
-        saveConfig();
+        saveConfig(true);
         document.getElementById('cmsView').classList.add('hidden');
         document.getElementById('publicHeader').classList.remove('hidden');
         document.getElementById('publicView').classList.remove('hidden');
@@ -1480,36 +1567,55 @@
 
       document.getElementById('cmsResetDefaultsBtn').addEventListener('click', () => {
         config = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
-        saveConfig();
+        saveConfig(true);
         populateCmsEditors();
         renderPublicSite();
         toast('Website reset to default template.');
       });
 
-      document.getElementById('authGateForm').addEventListener('submit', e => {
+      document.getElementById('authGateForm').addEventListener('submit', async e => {
         e.preventDefault();
         const err = document.getElementById('authError');
-        const now = Date.now();
-        if (now < lockUntil) {
-          err.textContent = `Too many attempts. Locked for ${Math.ceil((lockUntil - now) / 1000)}s.`;
-          err.classList.remove('hidden');
-          return;
-        }
-        if (document.getElementById('vaultPasscode').value.trim() === 'ICON-2026') {
-          failedAttempts = 0;
+        const btn = document.getElementById('vaultSubmitBtn');
+        const passcode = document.getElementById('vaultPasscode').value.trim();
+        if (!passcode) return;
+
+        if (window.location.protocol === 'file:') {
           isVaultUnlocked = true;
           document.getElementById('authGateModal').classList.add('hidden');
           enterCms();
-          toast('Studio CMS unlocked.');
-        } else {
-          failedAttempts += 1;
-          if (failedAttempts >= 5) {
-            lockUntil = Date.now() + 60000;
-            err.textContent = '5 failed attempts. Locked for 60 seconds.';
+          toast('Local offline preview unlocked.');
+          return;
+        }
+
+        const origLabel = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Verifying...';
+        err.classList.add('hidden');
+
+        try {
+          const res = await fetch('/api/vault/login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ passcode })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.ok) {
+            isVaultUnlocked = true;
+            document.getElementById('authGateModal').classList.add('hidden');
+            enterCms();
+            toast('Studio CMS unlocked.');
           } else {
-            err.textContent = `Invalid passcode (${5 - failedAttempts} attempts remaining).`;
+            err.textContent = data.error || 'Invalid credentials.';
+            err.classList.remove('hidden');
           }
+        } catch (ex) {
+          err.textContent = 'Unable to reach /api/vault/login. Check your connection.';
           err.classList.remove('hidden');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = origLabel;
         }
       });
 
@@ -1744,7 +1850,7 @@
         return { name, email, tier, link, notes, text: `${config.brand.name} ${config.brand.suffix} — BRIEF\nClient: ${name} (${email})\nTier: ${tier}\nFootage: ${link}\nNotes: ${notes}` };
       }
 
-      document.getElementById('commissionForm').addEventListener('submit', e => {
+      document.getElementById('commissionForm').addEventListener('submit', async e => {
         e.preventDefault();
         const b = buildBriefText();
         const err = document.getElementById('fError');
@@ -1754,6 +1860,25 @@
           return;
         }
         err.classList.add('hidden');
+        if (window.location.protocol !== 'file:') {
+          try {
+            const res = await fetch('/api/inquire', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: b.name, email: b.email, tier: b.tier, link: b.link, notes: b.notes })
+            });
+            if (res.status === 429) {
+              const d = await res.json().catch(() => ({}));
+              err.textContent = d.error || 'Rate limit reached. Try again later.';
+              err.classList.remove('hidden');
+              return;
+            }
+            if (res.ok) {
+              const d = await res.json().catch(() => ({}));
+              if (d.emailed) toast('Inquiry sent directly to studio inbox.');
+            }
+          } catch (ex) {}
+        }
         document.getElementById('briefOutput').textContent = b.text;
         document.getElementById('briefModal').classList.remove('hidden');
         e.target.reset();
@@ -1789,6 +1914,7 @@
       }
 
       renderPublicSite();
+      fetchRemoteConfig();
     })();
   </script>
 </body>

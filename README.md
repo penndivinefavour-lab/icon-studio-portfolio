@@ -1,20 +1,25 @@
-# ICON Studio — Hardened Cloudflare Pages + Live KV CMS
+# ICON Studio — Hardened Cloudflare Workers + Static Assets + Live KV CMS
 
-## Free Deployment (5 Minutes)
-1. Push this folder to a private GitHub repository (`.gitignore` blocks `.env` and `.dev.vars` automatically).
-2. In Cloudflare Dashboard -> **Workers & Pages** -> **Create Application** -> **Pages** -> **Connect to Git**.
-3. Set Build Output Directory to `public` (no build command needed).
-4. Create a free **Cloudflare KV** namespace named `STUDIO_KV` and bind it to your Pages project under **Settings -> Functions -> KV Namespace Bindings** as `STUDIO_KV`.
-5. Add these Environment Variables under **Settings -> Environment Variables** (Secret):
-   - `ADMIN_PASS_HASH`: SHA-256 hex of your strong admin password
-   - `SESSION_SECRET`: 64-character random hex string
-   - `WEB3FORMS_KEY`: Free key from web3forms.com so inquiries land in your Gmail
-6. For 1–3 MB looping mini-previews, upload them to a free **Cloudflare R2** bucket (10 GB/mo free, zero egress) and paste the R2 URL + your Full HD Google Drive link inside the Studio Vault (`Shift + Alt + I` or triple-click the footer `©`).
+> **Note on Cloudflare Deployment:** Do **not** use the manual drag-and-drop *"Upload and deploy"* screen (which does not support `wrangler.toml` + server API routes). Instead, deploy via **GitHub Git Integration** (`npx wrangler deploy`) using the steps below.
+
+## Free Deployment via GitHub (3 Minutes)
+1. In Cloudflare Dashboard → **Compute (Workers & Pages)** → **Create application** → **Import a repository** (Continue with GitHub) and select `icon-studio-portfolio`.
+2. Keep Cloudflare's defaults:
+   - **Production branch:** `main`
+   - **Build command:** *(leave empty)*
+   - **Deploy command:** `npx wrangler deploy`
+3. Click **Save and Deploy**.
+   - Wrangler v4 automatically deploys `public/` on Cloudflare's free Static Assets edge, deploys the `/api/*` Worker (`src/worker.js`), and auto-provisions the `STUDIO_KV` KV namespace binding (or you can manually bind a KV namespace named `STUDIO_KV` under **Settings → Bindings**).
+4. Under your deployed Worker → **Settings → Variables and Secrets → Add**, add these **Secrets**:
+   - `ADMIN_PASS_HASH`: Either a 64-character SHA-256 hex of your strong admin password (or your strong password stored directly as an encrypted Cloudflare Secret)
+   - `SESSION_SECRET`: Random secret string (e.g. `openssl rand -hex 32`)
+   - `WEB3FORMS_KEY` *(optional)*: Free key from [web3forms.com](https://web3forms.com) so booking inquiries email directly to your inbox
+5. For 1–3 MB looping mini-previews, upload them to a free **Cloudflare R2** bucket (10 GB/mo free, zero egress) and paste the R2 URL + your Full HD Google Drive link inside the Studio Vault (`Shift + Alt + I` or triple-click the footer `©`).
 
 ## Security Controls Included
-- No `/admin` route; hidden Studio Vault entry + server-verified HttpOnly HMAC cookie.
-- Zero API keys or password hashes exposed in browser JS.
-- IP-based KV rate limiting (5 login attempts / 15 min) + constant-time hash comparison.
-- Strict XSS sanitization (`escapeHtml` + server tag stripping) & `https://` URL allowlist.
+- No `/admin` route; hidden Studio Vault entry + server-verified `HttpOnly; SameSite=Strict` HMAC session cookie.
+- Zero API keys, passcodes, or password hashes exposed in browser JS.
+- IP-based KV rate limiting (5 login attempts / 15 min) + constant-time SHA-256 hash comparison.
+- Strict XSS sanitization (`esc()` + server tag stripping) & `https://` URL allowlist across all CMS sections.
 - Magic-byte image verification for logo uploads (blocks spoofed non-images).
 - `.gitignore` pre-configured to keep `.env` and `.dev.vars` out of Git.

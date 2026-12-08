@@ -1,7 +1,12 @@
 name = "icon-studio-portfolio"
-pages_build_output_dir = "public"
+main = "src/worker.js"
 compatibility_date = "2026-12-01"
+keep_vars = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api", "/api/*"]
 
 [[kv_namespaces]]
 binding = "STUDIO_KV"
-id = "REPLACE_WITH_YOUR_CLOUDFLARE_KV_NAMESPACE_ID"
